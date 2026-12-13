@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_highlight/themes/atom-one-dark.dart';
@@ -102,7 +103,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   late final _editController = TextEditingController(text: widget.content);
   final _editFocusNode = FocusNode();
   // Syncs the editor's inner scroll position to the line-number gutter.
-  final _gutterController = ScrollController();
+  final _editScrollController = ScrollController();
   // The reader view's scroll position — used to jump back to the line that
   // was being edited after leaving edit mode.
   final _readerScrollController = ScrollController();
@@ -173,6 +174,88 @@ class _ViewerScreenState extends State<ViewerScreen>
     if (!_receivingCollaboration && _editing) {
       widget.collaboration?.edit(_editController.text);
     }
+  }
+
+  // Gutter text: each logical line's number, followed by blank rows for every
+  // extra visual row that line wraps onto in the editor.
+  final _editFieldKey = GlobalKey();
+  String? _measuredText;
+  double? _measuredWidth;
+  String? _measuredGutter;
+  double _latestGutterWidth = 0;
+  bool _measureScheduled = false;
+
+  RenderEditable? _findEditable(RenderObject? r) {
+    if (r == null) return null;
+    if (r is RenderEditable) return r;
+    RenderEditable? found;
+    r.visitChildren((child) => found ??= _findEditable(child));
+    return found;
+  }
+
+  /// Asks the real editor where each logical line starts (caret position),
+  /// so the gutter matches the actual wrapping instead of an estimate.
+  String? _measureGutter(RenderEditable render, String text) {
+    final lh = render.preferredLineHeight;
+    if (lh <= 0) return null;
+    final lines = text.split('\n');
+    final tops = <double>[];
+    var off = 0;
+    for (final line in lines) {
+      tops.add(render.getLocalRectForCaret(TextPosition(offset: off)).top);
+      off += line.length + 1;
+    }
+    final endTop = render
+        .getLocalRectForCaret(TextPosition(offset: text.length))
+        .top;
+    final buf = StringBuffer();
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) buf.write('\n');
+      buf.write(i + 1);
+      final rows = i < lines.length - 1
+          ? ((tops[i + 1] - tops[i]) / lh).round()
+          : ((endTop - tops[i]) / lh).round() + 1;
+      for (var r = 1; r < rows; r++) {
+        buf.write('\n');
+      }
+    }
+    return buf.toString();
+  }
+
+  void _scheduleGutterMeasure(String text, double width) {
+    _latestGutterWidth = width;
+    if (text == _measuredText && width == _measuredWidth) return;
+    if (_measureScheduled) return;
+    _measureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measureScheduled = false;
+      if (!mounted || !_editing) return;
+      final render = _findEditable(
+        _editFieldKey.currentContext?.findRenderObject(),
+      );
+      if (render == null || !render.hasSize) return;
+      final cur = _editController.text;
+      String? result;
+      try {
+        result = _measureGutter(render, cur);
+      } catch (_) {
+        return;
+      }
+      if (result == null) return;
+      _measuredText = cur;
+      _measuredWidth = _latestGutterWidth;
+      _measuredGutter = result;
+      setState(() {});
+    });
+  }
+
+  /// Gutter text from the editor's real layout. `layoutKey` only identifies
+  /// when the layout may have changed (screen size / font size) so it gets
+  /// re-measured; it is never used to compute wrapping. Until the next
+  /// measurement lands (one frame), the previous result stays on screen.
+  String _gutterText(String text, double layoutKey) {
+    _scheduleGutterMeasure(text, layoutKey);
+    return _measuredGutter ?? '1';
   }
 
   void _collaborationChanged() {
@@ -269,7 +352,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     _editController.removeListener(_onEditChanged);
     _editController.dispose();
     _editFocusNode.dispose();
-    _gutterController.dispose();
+    _editScrollController.dispose();
     _readerScrollController.dispose();
     super.dispose();
   }
@@ -1300,34 +1383,69 @@ class _ViewerScreenState extends State<ViewerScreen>
                             color: c.inset,
                             border: Border(right: BorderSide(color: c.border)),
                           ),
-                          child: SingleChildScrollView(
-                            controller: _gutterController,
-                            physics: const NeverScrollableScrollPhysics(),
-                            child: Text(
-                              List.generate(
-                                _lineCount,
-                                (i) => '${i + 1}',
-                              ).join('\n'),
-                              textAlign: TextAlign.center,
-                              style: mono.copyWith(
-                                color: c.mute,
-                                fontSize: base - 1,
-                                height: 1.5,
+                          child: ClipRect(
+                            child: OverflowBox(
+                              alignment: Alignment.topCenter,
+                              minHeight: 0,
+                              maxHeight: double.infinity,
+                              // Follows the editor's scroll offset every
+                              // frame (no scroll-end lag).
+                              child: AnimatedBuilder(
+                                animation: _editScrollController,
+                                builder: (context, child) =>
+                                    Transform.translate(
+                                      offset: Offset(
+                                        0,
+                                        -(_editScrollController.hasClients
+                                            ? _editScrollController.offset
+                                            : 0.0),
+                                      ),
+                                      child: child,
+                                    ),
+                                child: LayoutBuilder(
+                                  builder: (context, box) {
+                                    // Only a re-measure trigger, not a width.
+                                    final layoutKey =
+                                        MediaQuery.sizeOf(context).width +
+                                        base * 1000;
+                                    final editorStyle = mono.copyWith(
+                                      fontSize: base - 1,
+                                      height: 1.5,
+                                    );
+                                    return ListenableBuilder(
+                                      listenable: _editController,
+                                      builder: (context, _) => Text(
+                                        _gutterText(
+                                          _editController.text,
+                                          layoutKey,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                        strutStyle: StrutStyle(
+                                          fontSize: base - 1,
+                                          height: 1.5,
+                                          forceStrutHeight: true,
+                                        ),
+                                        style: editorStyle.copyWith(
+                                          color: c.mute,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
                               ),
                             ),
                           ),
                         ),
                         Expanded(
-                          child: NotificationListener<ScrollNotification>(
-                            onNotification: (n) {
-                              _gutterController.jumpTo(n.metrics.pixels);
-                              return false;
-                            },
+                          child: KeyedSubtree(
+                            key: const ValueKey('editor-pane'),
                             child: Container(
                               color: c.bg,
                               padding: const EdgeInsets.fromLTRB(8, 10, 12, 10),
                               child: TextField(
+                                key: _editFieldKey,
                                 controller: _editController,
+                                scrollController: _editScrollController,
                                 focusNode: _editFocusNode,
                                 autofocus: true,
                                 maxLines: null,
@@ -1342,6 +1460,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                 strutStyle: StrutStyle(
                                   fontSize: base - 1,
                                   height: 1.5,
+                                  forceStrutHeight: true,
                                 ),
                                 style: mono.copyWith(
                                   color: c.text,

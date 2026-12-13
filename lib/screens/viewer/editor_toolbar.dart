@@ -87,10 +87,7 @@ class EditorToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: BoxDecoration(
-        color: c.panel,
-        border: Border(top: BorderSide(color: c.border)),
-      ),
+      decoration: BoxDecoration(color: c.panel),
       child: SafeArea(
         top: false,
         child: SingleChildScrollView(

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../services/theme_prefs.dart';
 import '../services/ui_prefs.dart';
-import '../theme.dart';
 import 'cloud_screen.dart';
 import 'home_screen.dart';
 import 'settings_screen.dart';
@@ -40,7 +39,6 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final c = ItouColorsExt.of(context);
     return Scaffold(
       body: IndexedStack(
         index: _selected,
@@ -74,36 +72,31 @@ class _AppShellState extends State<AppShell> {
       ),
       bottomNavigationBar: ClipRRect(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: c.border)),
-          ),
-          child: NavigationBar(
-            selectedIndex: _selected,
-            onDestinationSelected: (index) => setState(() {
-              _selected = index;
-              if (index == 1) _cloudRevision++;
-              if (index == 0) _recentsRevision++;
-              if (index == 2) _settingsRevision++;
-            }),
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: Icon(Icons.home_rounded),
-                label: '首頁',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.cloud_outlined),
-                selectedIcon: Icon(Icons.cloud_rounded),
-                label: '雲端',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.tune_outlined),
-                selectedIcon: Icon(Icons.tune_rounded),
-                label: '設定',
-              ),
-            ],
-          ),
+        child: NavigationBar(
+          selectedIndex: _selected,
+          onDestinationSelected: (index) => setState(() {
+            _selected = index;
+            if (index == 1) _cloudRevision++;
+            if (index == 0) _recentsRevision++;
+            if (index == 2) _settingsRevision++;
+          }),
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home_rounded),
+              label: '首頁',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.cloud_outlined),
+              selectedIcon: Icon(Icons.cloud_rounded),
+              label: '雲端',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.tune_outlined),
+              selectedIcon: Icon(Icons.tune_rounded),
+              label: '設定',
+            ),
+          ],
         ),
       ),
     );
