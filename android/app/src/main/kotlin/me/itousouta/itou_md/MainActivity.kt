@@ -3,6 +3,7 @@ package me.itousouta.itou_md
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -11,9 +12,66 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val channelName = "itou_md/install"
     private val localFileChannelName = "itou_md/local_file"
+    private val openFileChannelName = "itou_md/open_file"
+
+    private var openFileChannel: MethodChannel? = null
+    // The file this activity was launched with ("Open with"), held until
+    // Dart asks for it so a cold start doesn't lose it.
+    private var pendingOpenFile: Map<String, Any?>? = null
+
+    /// Reads the document an ACTION_VIEW intent points at (uri, display
+    /// name and bytes), or null when the intent isn't an openable file.
+    private fun readViewIntent(intent: Intent?): Map<String, Any?>? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val uri = intent.data ?: return null
+        return try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return null
+            var name: String? = null
+            if (uri.scheme == "content") {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) name = cursor.getString(0)
+                }
+            }
+            mapOf(
+                "uri" to uri.toString(),
+                "name" to (name ?: uri.lastPathSegment ?: "未命名.md"),
+                "bytes" to bytes
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // singleTop: opening another file while the app is running arrives here
+    // instead of creating a new activity.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val file = readViewIntent(intent) ?: return
+        openFileChannel?.invokeMethod("openFile", file)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pendingOpenFile = readViewIntent(intent)
+        openFileChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, openFileChannelName)
+        openFileChannel!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialFile" -> {
+                    result.success(pendingOpenFile)
+                    pendingOpenFile = null
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

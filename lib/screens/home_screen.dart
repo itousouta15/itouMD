@@ -9,6 +9,7 @@ import '../services/hackmd_account.dart';
 import '../services/hackmd_api.dart';
 import '../services/local_file_saver.dart';
 import '../services/markdown_source.dart';
+import '../services/open_file_intent.dart';
 import '../services/recent_docs.dart';
 import '../services/update_checker.dart';
 import '../theme.dart';
@@ -37,6 +38,20 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadRecents();
     _checkUpdateSilently();
+    OpenFileIntent.listen(_openIncomingFile);
+  }
+
+  /// A file opened from outside the app ("Open with" → itouMD).
+  Future<void> _openIncomingFile(IncomingFile file) async {
+    final text = utf8.decode(file.bytes, allowMalformed: true);
+    await LocalFileSaver.persistPermission(file.uri);
+    if (!mounted) return;
+    await _openViewer(
+      file.name,
+      text,
+      source: RecentDocSource.file,
+      localUri: file.uri,
+    );
   }
 
   @override
@@ -68,6 +83,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    OpenFileIntent.stop();
     _pasteController.dispose();
     _urlController.dispose();
     super.dispose();
