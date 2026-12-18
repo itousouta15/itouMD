@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:itou_md/services/blog_frontmatter.dart';
 import 'package:itou_md/services/blog_site.dart';
+import 'package:itou_md/services/github_api.dart';
 import 'package:itou_md/services/markdown_editor_actions.dart';
 
 const _post = '''---
@@ -168,6 +169,29 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test('images go to the site convention or next to the document', () {
+      const site = GithubFileRef(
+        owner: 'itousouta15',
+        repo: 'itouSouta.me',
+        path: 'content/blog/a.md',
+      );
+      final s = BlogSite.imageDestination(site, 'x.png');
+      expect(s.dir, 'public/assets/blog');
+      expect(s.url, '/assets/blog/x.png');
+
+      const nested = GithubFileRef(
+        owner: 'someone',
+        repo: 'notes',
+        path: 'docs/guide/a.md',
+      );
+      final n = BlogSite.imageDestination(nested, 'x.png');
+      expect(n.dir, 'docs/guide/images');
+      expect(n.url, 'images/x.png');
+
+      const root = GithubFileRef(owner: 'a', repo: 'b', path: 'README.md');
+      expect(BlogSite.imageDestination(root, 'x.png').dir, 'images');
     });
 
     test('image names are ASCII, lowercase and timestamped', () {

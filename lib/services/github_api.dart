@@ -313,7 +313,10 @@ class GithubApi {
         : await getDefaultBranch(token, owner, repo);
     final res = await _request(
       () => http.get(
-        Uri.parse('$_base/repos/$owner/$repo/contents/$path?ref=$actualBranch'),
+        Uri.parse(
+          '$_base/repos/$owner/$repo/contents'
+          '${path.isEmpty ? '' : '/$path'}?ref=$actualBranch',
+        ),
         headers: _headers(token),
       ),
     );

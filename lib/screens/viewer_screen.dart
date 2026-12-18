@@ -16,6 +16,7 @@ import 'package:highlight/languages/all.dart' show allLanguages;
 import 'package:html/dom.dart' as dom;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/blog_access.dart';
 import '../services/blog_frontmatter.dart';
 import '../services/blog_site.dart';
 import '../services/github_account.dart';
@@ -152,13 +153,28 @@ class _ViewerScreenState extends State<ViewerScreen>
     return GithubApi.parseUrl(ref) != null;
   }
 
-  /// Whether this doc is an article of the itouSouta.me blog
-  /// (`content/blog/*.md`) — it gets frontmatter editing, image upload and
-  /// a pre-commit check that the site will still build.
-  bool get _isBlogPost {
-    final ref = widget.sourceRef;
-    if (!_isGithubDoc || ref == null) return false;
-    final target = GithubApi.parseUrl(ref);
+  /// Whether the signed-in GitHub account owns the blog; resolved once in
+  /// [initState] for GitHub documents (see [BlogAccess]).
+  bool _blogOwner = false;
+
+  /// The GitHub file this doc was opened from, when it is a Markdown file
+  /// and the signed-in account is the owner — it then gets frontmatter
+  /// editing and image upload, in any repo.
+  GithubFileRef? get _ownerArticle {
+    if (!_blogOwner || !_isGithubDoc) return null;
+    final target = GithubApi.parseUrl(widget.sourceRef!);
+    if (target == null || !target.path.toLowerCase().endsWith('.md')) {
+      return null;
+    }
+    return target;
+  }
+
+  bool get _isOwnerArticle => _ownerArticle != null;
+
+  /// Additionally an article of the itouSouta.me site (`content/blog/*.md`):
+  /// a commit there is checked so it cannot break the site build.
+  bool get _isSiteBlogPost {
+    final target = _ownerArticle;
     return target != null && BlogSite.isPostRef(target);
   }
 
@@ -178,6 +194,11 @@ class _ViewerScreenState extends State<ViewerScreen>
     _editController.addListener(_onEditChanged);
     _render(_content);
     _maybeRefreshFromCloud();
+    if (_isGithubDoc) {
+      BlogAccess.isOwner().then((owner) {
+        if (mounted && owner) setState(() => _blogOwner = true);
+      });
+    }
   }
 
   /// Keeps the line-number gutter's count in sync with the edited text.
@@ -488,8 +509,8 @@ class _ViewerScreenState extends State<ViewerScreen>
 
   bool _uploadingImage = false;
 
-  /// Picks an image, commits it to the site repo's `public/assets/blog/`,
-  /// and inserts the Markdown that points at it.
+  /// Picks an image, commits it to the document's repo (see
+  /// [BlogSite.imageDestination]) and inserts the Markdown that points at it.
   Future<void> _toolbarImage() async {
     if (_uploadingImage) return;
     final ref = widget.sourceRef;
@@ -524,13 +545,15 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
 
     final name = BlogSite.imageFileName(file.name, DateTime.now());
+    final destination = BlogSite.imageDestination(target, name);
     final kb = (bytes.length / 1024).round();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('上傳圖片'),
         content: Text(
-          '將 commit 到網站 repo：\n${BlogSite.imagesDir}/$name\n（$kb KB）',
+          '將 commit 到 ${target.owner}/${target.repo}：\n'
+          '${destination.dir}/$name\n（$kb KB）',
         ),
         actions: [
           TextButton(
@@ -553,19 +576,19 @@ class _ViewerScreenState extends State<ViewerScreen>
     try {
       await GithubApi.createBinaryFile(
         token,
-        BlogSite.imageRef(name, branch: target.branch),
+        GithubFileRef(
+          owner: target.owner,
+          repo: target.repo,
+          branch: target.branch,
+          path: '${destination.dir}/$name',
+        ),
         bytes,
         message: '上傳圖片：$name',
       );
       if (!mounted) return;
       final (start, end) = _safeSelection;
       _applyEditResult(
-        insertImage(
-          _editController.text,
-          start,
-          end,
-          '${BlogSite.imageUrlPrefix}/$name',
-        ),
+        insertImage(_editController.text, start, end, destination.url),
       );
       messenger
         ..hideCurrentSnackBar()
@@ -836,9 +859,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   /// Asks for the commit message to attach to a GitHub write-back, prefilled
   /// with the app's default. Returns `null` if the user cancels.
   Future<String?> _askCommitMessage(BuildContext context) async {
-    final blogPath = _isBlogPost
-        ? GithubApi.parseUrl(widget.sourceRef!)?.path
-        : null;
+    final blogPath = _isSiteBlogPost ? _ownerArticle?.path : null;
     final controller = TextEditingController(
       text: blogPath == null
           ? '編輯自 itouMD'
@@ -1085,7 +1106,7 @@ class _ViewerScreenState extends State<ViewerScreen>
       return;
     }
 
-    if (_isBlogPost &&
+    if (_isSiteBlogPost &&
         !await _blogPostIsCommittable(
           context,
           _editing ? _editController.text : _content,
@@ -1132,7 +1153,7 @@ class _ViewerScreenState extends State<ViewerScreen>
 
       // A merge can change the text, so check again before committing.
       if (!context.mounted) return;
-      if (merged && _isBlogPost) {
+      if (merged && _isSiteBlogPost) {
         if (!await _blogPostIsCommittable(context, text, target.path)) return;
         if (!context.mounted) return;
       }
@@ -1451,7 +1472,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                   ? '本機協作 · 手動快照同步'
                   : _isHackmdDoc
                   ? 'HackMD 筆記'
-                  : _isBlogPost
+                  : _isSiteBlogPost
                   ? '部落格文章 · GitHub'
                   : _isGithubDoc
                   ? 'GitHub 文件'
@@ -1522,7 +1543,7 @@ class _ViewerScreenState extends State<ViewerScreen>
               }
             },
             itemBuilder: (_) => [
-              if (_isBlogPost)
+              if (_isOwnerArticle)
                 const PopupMenuItem(value: 'blogInfo', child: Text('文章資訊')),
               const PopupMenuItem(value: 'saveAs', child: Text('另存新檔')),
               if (_editing)
@@ -1694,7 +1715,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                     onTaskList: () => _toolbarLinePrefix('- [ ] '),
                     onLink: _toolbarLink,
                     onAi: _openAiAssistant,
-                    onImage: _isBlogPost ? _toolbarImage : null,
+                    onImage: _isOwnerArticle ? _toolbarImage : null,
                   ),
                 ],
               )

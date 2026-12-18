@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/blog_access.dart';
 import '../services/github_account.dart';
 import '../services/github_api.dart';
 import '../services/github_document_opener.dart';
@@ -67,6 +68,7 @@ class _GithubCloudTabState extends State<_GithubCloudTab> {
   final _repoController = TextEditingController();
   bool _busy = false;
   bool _connected = false;
+  bool _blogOwner = false;
   String? _error;
 
   @override
@@ -89,6 +91,8 @@ class _GithubCloudTabState extends State<_GithubCloudTab> {
       token = null;
     }
     if (mounted) setState(() => _connected = token != null && token.isNotEmpty);
+    final owner = _connected && await BlogAccess.isOwner();
+    if (mounted) setState(() => _blogOwner = owner);
   }
 
   @override
@@ -214,32 +218,34 @@ class _GithubCloudTabState extends State<_GithubCloudTab> {
           ),
         ),
         const SizedBox(height: 24),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'itouSouta.me 部落格',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '瀏覽、編輯、新增文章，寫回後直接 commit 到網站 repo。',
-                  style: TextStyle(color: c.dim, fontSize: 12, height: 1.5),
-                ),
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _openBlog,
-                  icon: const Icon(Icons.edit_note_rounded),
-                  label: const Text('管理文章'),
-                ),
-              ],
+        if (_blogOwner) ...[
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Markdown 文章編輯',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '瀏覽任一 Repo 的 Markdown，編輯、新增、改文章資訊、上傳圖片；預設開啟 itouSouta.me 部落格。',
+                    style: TextStyle(color: c.dim, fontSize: 12, height: 1.5),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _openBlog,
+                    icon: const Icon(Icons.edit_note_rounded),
+                    label: const Text('管理文章'),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 12),
+          const SizedBox(height: 12),
+        ],
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),

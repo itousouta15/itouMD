@@ -35,16 +35,28 @@ class BlogSite {
         path: '$postsDir/$slug.md',
       );
 
-  static GithubFileRef imageRef(String fileName, {String branch = ''}) =>
-      GithubFileRef(
-        owner: owner,
-        repo: repo,
-        branch: branch,
-        path: '$imagesDir/$fileName',
-      );
+  /// Where an image uploaded from [doc] goes, and how the article refers to
+  /// it. The site blog has its own convention (`public/assets/blog`, served
+  /// as `/assets/blog/...`); in any other repo the image lands in an
+  /// `images/` folder next to the document and is linked relatively, which
+  /// GitHub's renderer and this app both resolve.
+  static ({String dir, String url}) imageDestination(
+    GithubFileRef doc,
+    String fileName,
+  ) {
+    if (isPostRef(doc)) {
+      return (dir: imagesDir, url: '$imageUrlPrefix/$fileName');
+    }
+    final slash = doc.path.lastIndexOf('/');
+    final base = slash < 0 ? '' : doc.path.substring(0, slash);
+    return (
+      dir: base.isEmpty ? 'images' : '$base/images',
+      url: 'images/$fileName',
+    );
+  }
 
-  static String blobUrl(String branch, String path) =>
-      'https://github.com/$owner/$repo/blob/$branch/$path';
+  static String blobUrl(String o, String r, String branch, String path) =>
+      'https://github.com/$o/$r/blob/$branch/$path';
 
   /// Turns a picked file name into a safe, collision-proof upload name:
   /// lowercase ASCII plus a timestamp (`IMG 001.JPG` → `img-001-20261218….jpg`).

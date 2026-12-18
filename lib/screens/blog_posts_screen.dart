@@ -9,11 +9,17 @@ import '../services/recent_docs.dart';
 import '../theme.dart';
 import '../widgets/loader_ring.dart';
 import 'github_account_screen.dart';
+import 'github_repo_picker_screen.dart';
 import 'viewer_screen.dart';
 
-class _PostItem {
+/// Above this many Markdown files in a folder, titles are not pre-fetched
+/// (one request per file); rows show the file name and load on tap.
+const _maxMetadataFetch = 40;
+
+class _Item {
   final String name;
   final String path;
+  final bool isDir;
   final GithubFile? file;
   final String title;
   final String dateText;
@@ -22,9 +28,10 @@ class _PostItem {
   final bool pinned;
   final bool unlisted;
 
-  const _PostItem({
+  const _Item({
     required this.name,
     required this.path,
+    this.isDir = false,
     this.file,
     required this.title,
     this.dateText = '',
@@ -33,15 +40,24 @@ class _PostItem {
     this.pinned = false,
     this.unlisted = false,
   });
-
-  String get slug => name.substring(0, name.length - 3);
 }
 
-/// Lists the articles in the itouSouta.me repo (`content/blog/*.md`) and
-/// opens them in the regular viewer/editor — where "寫回 GitHub" commits
-/// straight to the default branch. Also creates new (draft) articles.
+/// Browses the Markdown files of a GitHub repo folder and opens them in the
+/// regular viewer/editor, where "寫回 GitHub" commits straight to the default
+/// branch. Starts at the itouSouta.me blog; any repo/folder can be browsed.
 class BlogPostsScreen extends StatefulWidget {
-  const BlogPostsScreen({super.key});
+  final String owner;
+  final String repo;
+
+  /// Folder inside the repo, no leading/trailing slash (`''` = repo root).
+  final String dir;
+
+  const BlogPostsScreen({
+    super.key,
+    this.owner = BlogSite.owner,
+    this.repo = BlogSite.repo,
+    this.dir = BlogSite.postsDir,
+  });
 
   @override
   State<BlogPostsScreen> createState() => _BlogPostsScreenState();
@@ -50,13 +66,23 @@ class BlogPostsScreen extends StatefulWidget {
 class _BlogPostsScreenState extends State<BlogPostsScreen> {
   String? _token;
   String _branch = '';
-  List<_PostItem> _posts = [];
+  List<_Item> _items = [];
   bool _loading = true;
   bool _busy = false;
   bool _needsLogin = false;
   String? _error;
   int _loaded = 0;
   int _total = 0;
+
+  /// The site's `content/blog` folder gets the strict-slug rules and the
+  /// draft article template; everywhere else a plain Markdown file is made.
+  bool get _isSiteBlogDir =>
+      BlogSite.isPostLocation(widget.owner, widget.repo, '${widget.dir}/x.md');
+
+  String get _screenTitle {
+    if (_isSiteBlogDir && widget.dir == BlogSite.postsDir) return '我的部落格';
+    return widget.dir.isEmpty ? widget.repo : '${widget.repo}/${widget.dir}';
+  }
 
   @override
   void initState() {
@@ -90,33 +116,55 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
       _token = token;
       _branch = await GithubApi.getDefaultBranch(
         token,
-        BlogSite.owner,
-        BlogSite.repo,
+        widget.owner,
+        widget.repo,
       );
       final entries = await GithubApi.listDirectory(
         token,
-        BlogSite.owner,
-        BlogSite.repo,
-        BlogSite.postsDir,
+        widget.owner,
+        widget.repo,
+        widget.dir,
         branch: _branch,
       );
+      final dirs =
+          entries
+              .where((e) => e.isDirectory)
+              .map(
+                (e) => _Item(
+                  name: e.name,
+                  path: e.path,
+                  isDir: true,
+                  title: e.name,
+                ),
+              )
+              .toList()
+            ..sort(
+              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+            );
       final files = entries
           .where((e) => !e.isDirectory && e.name.toLowerCase().endsWith('.md'))
           .toList();
-      if (mounted) setState(() => _total = files.length);
+      final fetchMeta = files.length <= _maxMetadataFetch;
+      if (mounted) setState(() => _total = fetchMeta ? files.length : 0);
 
-      final items = <_PostItem>[];
-      // A few at a time: fast enough, and gentle on the API rate limit.
-      const batch = 4;
-      for (var i = 0; i < files.length; i += batch) {
-        final chunk = files.skip(i).take(batch);
-        items.addAll(
-          await Future.wait(chunk.map((e) => _fetchItem(token!, e))),
+      final docs = <_Item>[];
+      if (fetchMeta) {
+        // A few at a time: fast enough, and gentle on the API rate limit.
+        const batch = 4;
+        for (var i = 0; i < files.length; i += batch) {
+          final chunk = files.skip(i).take(batch);
+          docs.addAll(
+            await Future.wait(chunk.map((e) => _fetchItem(token!, e))),
+          );
+          if (!mounted) return;
+          setState(() => _loaded = docs.length);
+        }
+      } else {
+        docs.addAll(
+          files.map((e) => _Item(name: e.name, path: e.path, title: e.name)),
         );
-        if (!mounted) return;
-        setState(() => _loaded = items.length);
       }
-      items.sort((a, b) {
+      docs.sort((a, b) {
         if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
         final ad = a.date, bd = b.date;
         if (ad != null && bd != null) {
@@ -125,11 +173,11 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
         } else if (ad != null || bd != null) {
           return ad == null ? 1 : -1;
         }
-        return a.name.compareTo(b.name);
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
       if (!mounted) return;
       setState(() {
-        _posts = items;
+        _items = [...dirs, ...docs];
         _loading = false;
       });
     } on GithubApiException catch (e) {
@@ -147,23 +195,31 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
     }
   }
 
-  Future<_PostItem> _fetchItem(String token, GithubDirEntry entry) async {
+  GithubFileRef _ref(String path) => GithubFileRef(
+    owner: widget.owner,
+    repo: widget.repo,
+    branch: _branch,
+    path: path,
+  );
+
+  Future<_Item> _fetchItem(String token, GithubDirEntry entry) async {
     try {
-      final file = await GithubApi.getFile(
-        token,
-        BlogSite.postRef(
-          entry.name.substring(0, entry.name.length - 3),
-          branch: _branch,
-        ),
-      );
+      final file = await GithubApi.getFile(token, _ref(entry.path));
       final doc = BlogDoc.parse(file.content);
-      final title = doc.scalar('title').trim();
+      var title = doc.scalar('title').trim();
+      if (title.isEmpty) {
+        final heading = RegExp(
+          r'^#\s+(.+)$',
+          multiLine: true,
+        ).firstMatch(doc.body);
+        title = heading?.group(1)?.trim() ?? entry.name;
+      }
       final dateText = doc.scalar('date').trim();
-      return _PostItem(
+      return _Item(
         name: entry.name,
         path: entry.path,
         file: file,
-        title: title.isEmpty ? entry.name : title,
+        title: title,
         dateText: dateText.length >= 10 ? dateText.substring(0, 10) : dateText,
         date: DateTime.tryParse(dateText),
         draft: doc.flag('draft'),
@@ -171,7 +227,7 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
         unlisted: doc.flag('unlisted'),
       );
     } catch (_) {
-      return _PostItem(name: entry.name, path: entry.path, title: entry.name);
+      return _Item(name: entry.name, path: entry.path, title: entry.name);
     }
   }
 
@@ -182,10 +238,10 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
           title: title,
           content: file.content,
           source: RecentDocSource.url,
-          sourceRef: BlogSite.blobUrl(_branch, path),
+          sourceRef: BlogSite.blobUrl(widget.owner, widget.repo, _branch, path),
           githubLinkContext: GithubLinkContext.fromFile(
-            BlogSite.owner,
-            BlogSite.repo,
+            widget.owner,
+            widget.repo,
             file,
           ),
         ),
@@ -194,16 +250,25 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
     if (mounted) _load();
   }
 
-  Future<void> _openItem(_PostItem item) async {
+  Future<void> _openItem(_Item item) async {
+    if (item.isDir) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BlogPostsScreen(
+            owner: widget.owner,
+            repo: widget.repo,
+            dir: item.path,
+          ),
+        ),
+      );
+      return;
+    }
     final file = item.file;
     if (file != null) return _open(file, item.path, item.title);
-    // The listing failed to load this one; try once more on demand.
+    // Not pre-fetched (large folder, or the listing failed): fetch on demand.
     setState(() => _busy = true);
     try {
-      final fresh = await GithubApi.getFile(
-        _token!,
-        BlogSite.postRef(item.slug, branch: _branch),
-      );
+      final fresh = await GithubApi.getFile(_token!, _ref(item.path));
       if (!mounted) return;
       await _open(fresh, item.path, item.title);
     } on GithubApiException catch (e) {
@@ -223,24 +288,26 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
   Future<void> _createPost() async {
     final input = await showDialog<(String, String)>(
       context: context,
-      builder: (_) => _NewPostDialog(
-        existing: _posts.map((p) => p.slug.toLowerCase()).toSet(),
+      builder: (_) => _NewFileDialog(
+        strictSlug: _isSiteBlogDir,
+        existing: _items.map((p) => p.name.toLowerCase()).toSet(),
       ),
     );
     if (input == null || _token == null) return;
-    final (slug, title) = input;
+    final (fileName, title) = input;
+    final path = widget.dir.isEmpty ? fileName : '${widget.dir}/$fileName';
     setState(() => _busy = true);
     try {
-      final ref = BlogSite.postRef(slug, branch: _branch);
+      final ref = _ref(path);
       await GithubApi.createFile(
         _token!,
         ref,
-        newPostTemplate(title: title),
-        message: '新增文章（草稿）：$slug',
+        _isSiteBlogDir ? newPostTemplate(title: title) : '# $title\n\n',
+        message: _isSiteBlogDir ? '新增文章（草稿）：$fileName' : '新增 $fileName',
       );
       final file = await GithubApi.getFile(_token!, ref);
       if (!mounted) return;
-      await _open(file, ref.path, title);
+      await _open(file, path, title);
     } on GithubApiException catch (e) {
       _toast(e.message);
     } catch (_) {
@@ -257,14 +324,36 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
     if (mounted) _load();
   }
 
+  Future<void> _switchRepo() async {
+    final token = _token;
+    if (token == null) return;
+    final picked = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => GithubRepoPickerScreen(token: token)),
+    );
+    if (picked == null || !mounted) return;
+    final parts = picked.split('/');
+    if (parts.length != 2) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            BlogPostsScreen(owner: parts[0], repo: parts[1], dir: ''),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = ItouColorsExt.of(context);
     return Scaffold(
       backgroundColor: c.bg,
       appBar: AppBar(
-        title: const Text('我的部落格'),
+        title: Text(_screenTitle, overflow: TextOverflow.ellipsis),
         actions: [
+          IconButton(
+            tooltip: '切換 Repo',
+            icon: const Icon(Icons.folder_open_outlined),
+            onPressed: _token == null || _busy ? null : _switchRepo,
+          ),
           IconButton(
             tooltip: '重新整理',
             icon: const Icon(Icons.refresh_rounded),
@@ -277,7 +366,7 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
           : FloatingActionButton.extended(
               onPressed: _busy ? null : _createPost,
               icon: const Icon(Icons.edit_note_rounded),
-              label: const Text('新增文章'),
+              label: Text(_isSiteBlogDir ? '新增文章' : '新增 Markdown'),
             ),
       body: Stack(
         children: [
@@ -335,43 +424,57 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
         ),
       );
     }
-    if (_posts.isEmpty) {
+    if (_items.isEmpty) {
       return Center(
-        child: Text('還沒有文章', style: TextStyle(color: c.mute, fontSize: 13)),
+        child: Text(
+          '這裡沒有 Markdown 檔案或資料夾',
+          style: TextStyle(color: c.mute, fontSize: 13),
+        ),
       );
     }
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.separated(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-        itemCount: _posts.length,
+        itemCount: _items.length,
         separatorBuilder: (_, _) => Divider(height: 1, color: c.border),
         itemBuilder: (context, index) {
-          final post = _posts[index];
+          final item = _items[index];
+          if (item.isDir) {
+            return ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.folder_outlined, size: 20, color: c.dim),
+              title: Text(
+                item.name,
+                style: TextStyle(color: c.text, fontSize: 14),
+              ),
+              onTap: _busy ? null : () => _openItem(item),
+            );
+          }
           return ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(
-              post.title,
+              item.title,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: c.text, fontSize: 14),
             ),
             subtitle: Text(
               [
-                post.slug,
-                if (post.dateText.isNotEmpty) post.dateText,
+                item.name,
+                if (item.dateText.isNotEmpty) item.dateText,
               ].join(' · '),
               style: TextStyle(color: c.mute, fontSize: 12),
             ),
             trailing: Wrap(
               spacing: 6,
               children: [
-                if (post.pinned) _tag('置頂', c.blue),
-                if (post.unlisted) _tag('不列出', c.dim),
-                if (post.draft) _tag('草稿', ItouColors.warning),
+                if (item.pinned) _tag('置頂', c.blue),
+                if (item.unlisted) _tag('不列出', c.dim),
+                if (item.draft) _tag('草稿', ItouColors.warning),
               ],
             ),
-            onTap: _busy ? null : () => _openItem(post),
+            onTap: _busy ? null : () => _openItem(item),
           );
         },
       ),
@@ -385,62 +488,71 @@ class _BlogPostsScreenState extends State<BlogPostsScreen> {
   );
 }
 
-class _NewPostDialog extends StatefulWidget {
+class _NewFileDialog extends StatefulWidget {
+  final bool strictSlug;
   final Set<String> existing;
 
-  const _NewPostDialog({required this.existing});
+  const _NewFileDialog({required this.strictSlug, required this.existing});
 
   @override
-  State<_NewPostDialog> createState() => _NewPostDialogState();
+  State<_NewFileDialog> createState() => _NewFileDialogState();
 }
 
-class _NewPostDialogState extends State<_NewPostDialog> {
-  final _slug = TextEditingController();
+class _NewFileDialogState extends State<_NewFileDialog> {
+  final _name = TextEditingController();
   final _title = TextEditingController();
-  String? _slugError;
+  String? _nameError;
   String? _titleError;
 
   @override
   void dispose() {
-    _slug.dispose();
+    _name.dispose();
     _title.dispose();
     super.dispose();
   }
 
   void _submit() {
-    final slug = _slug.text.trim();
+    var name = _name.text.trim();
+    if (name.toLowerCase().endsWith('.md')) {
+      name = name.substring(0, name.length - 3);
+    }
     final title = _title.text.trim();
-    final slugError = !BlogSite.isValidSlug(slug)
+    final fileName = '$name.md';
+    final nameError = name.isEmpty || name.contains('/')
+        ? '請輸入檔名（不含資料夾）'
+        : widget.strictSlug && !BlogSite.isValidSlug(name)
         ? '只能用英數字、底線與連字號'
-        : widget.existing.contains(slug.toLowerCase())
-        ? '已經有同名的文章'
+        : widget.existing.contains(fileName.toLowerCase())
+        ? '已經有同名的檔案'
         : null;
     final titleError = title.isEmpty ? '請輸入標題' : null;
-    if (slugError != null || titleError != null) {
+    if (nameError != null || titleError != null) {
       setState(() {
-        _slugError = slugError;
+        _nameError = nameError;
         _titleError = titleError;
       });
       return;
     }
-    Navigator.of(context).pop((slug, title));
+    Navigator.of(context).pop((fileName, title));
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('新增文章'),
+      title: Text(widget.strictSlug ? '新增文章' : '新增 Markdown'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           TextField(
-            controller: _slug,
+            controller: _name,
             autofocus: true,
             autocorrect: false,
             decoration: InputDecoration(
-              labelText: '檔名（網址）',
-              helperText: '/writing/這一段，建立後不要改',
-              errorText: _slugError,
+              labelText: widget.strictSlug ? '檔名（網址）' : '檔名',
+              helperText: widget.strictSlug
+                  ? '/writing/這一段，建立後不要改'
+                  : '會自動加上 .md',
+              errorText: _nameError,
             ),
           ),
           const SizedBox(height: 12),
@@ -459,7 +571,10 @@ class _NewPostDialogState extends State<_NewPostDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),
-        FilledButton(onPressed: _submit, child: const Text('建立草稿')),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(widget.strictSlug ? '建立草稿' : '建立'),
+        ),
       ],
     );
   }
