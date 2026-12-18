@@ -182,3 +182,13 @@ ListContinuationResult? computeEnterListContinuation(
   final newCursor = insertAt + continuation.length;
   return ListContinuationResult(newText, newCursor);
 }
+
+/// Inserts a Markdown image pointing at [url]. A non-empty selection becomes
+/// the alt text; the cursor lands right after the inserted image.
+EditResult insertImage(String text, int start, int end, String url) {
+  final selected = text.substring(start, end);
+  final snippet = '![$selected]($url)';
+  final newText = text.replaceRange(start, end, snippet);
+  final cursor = start + snippet.length;
+  return EditResult(newText, cursor, cursor);
+}

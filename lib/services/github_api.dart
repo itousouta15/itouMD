@@ -54,6 +54,19 @@ class GithubFileRef {
   String get displayName => '$owner/$repo:${path.split('/').last}';
 }
 
+/// One entry from a Contents API directory listing.
+class GithubDirEntry {
+  final String name;
+  final String path;
+  final bool isDirectory;
+
+  const GithubDirEntry({
+    required this.name,
+    required this.path,
+    required this.isDirectory,
+  });
+}
+
 /// One entry from `GET /user/repos` — just enough to show a picker list.
 class GithubRepoSummary {
   final String owner;
@@ -101,6 +114,7 @@ class GithubApi {
       403 => '沒有這個 repo 的寫入權限（或配額限制）(´;ω;`)',
       404 => '找不到這個檔案或 repo (´;ω;`)',
       409 => '檔案在別處被改過了，需要先合併 (´;ω;`)',
+      422 => '檔案已經存在或內容不合法 (´;ω;`)',
       _ => 'GitHub 發生錯誤，HTTP ${res.statusCode}',
     };
     if (detail != null && detail.isNotEmpty) return '$base（$detail）';
@@ -217,6 +231,54 @@ class GithubApi {
     required String sha,
     String? branch,
     String message = '編輯自 itouMD',
+  }) {
+    return _putContents(
+      token,
+      ref,
+      utf8.encode(content),
+      sha: sha,
+      branch: branch,
+      message: message,
+    );
+  }
+
+  /// Creates a new text file. Fails with 422 when [GithubFileRef.path]
+  /// already exists (no SHA is supplied, so GitHub refuses to overwrite).
+  static Future<void> createFile(
+    String token,
+    GithubFileRef ref,
+    String content, {
+    String? branch,
+    String message = '新增自 itouMD',
+  }) {
+    return _putContents(
+      token,
+      ref,
+      utf8.encode(content),
+      branch: branch,
+      message: message,
+    );
+  }
+
+  /// Creates a new binary file (e.g. an image upload). Same no-overwrite
+  /// behaviour as [createFile].
+  static Future<void> createBinaryFile(
+    String token,
+    GithubFileRef ref,
+    List<int> bytes, {
+    String? branch,
+    String message = '上傳自 itouMD',
+  }) {
+    return _putContents(token, ref, bytes, branch: branch, message: message);
+  }
+
+  static Future<void> _putContents(
+    String token,
+    GithubFileRef ref,
+    List<int> bytes, {
+    String? sha,
+    String? branch,
+    required String message,
   }) async {
     final actualBranch = ref.branch.isNotEmpty
         ? ref.branch
@@ -227,8 +289,8 @@ class GithubApi {
         headers: _headers(token),
         body: jsonEncode({
           'message': message,
-          'content': base64Encode(utf8.encode(content)),
-          'sha': sha,
+          'content': base64Encode(bytes),
+          'sha': ?sha,
           'branch': actualBranch,
         }),
       ),
@@ -236,6 +298,42 @@ class GithubApi {
     if (res.statusCode != 200 && res.statusCode != 201) {
       throw GithubApiException(_errorMessage(res), res.statusCode);
     }
+  }
+
+  /// Lists the entries of a directory in a repo (one level, no recursion).
+  static Future<List<GithubDirEntry>> listDirectory(
+    String token,
+    String owner,
+    String repo,
+    String path, {
+    String? branch,
+  }) async {
+    final actualBranch = (branch != null && branch.isNotEmpty)
+        ? branch
+        : await getDefaultBranch(token, owner, repo);
+    final res = await _request(
+      () => http.get(
+        Uri.parse('$_base/repos/$owner/$repo/contents/$path?ref=$actualBranch'),
+        headers: _headers(token),
+      ),
+    );
+    if (res.statusCode != 200) {
+      throw GithubApiException(_errorMessage(res), res.statusCode);
+    }
+    final json = jsonDecode(utf8.decode(res.bodyBytes));
+    if (json is! List) {
+      throw GithubApiException('這不是一個資料夾 (´;ω;`)');
+    }
+    return json
+        .whereType<Map<String, dynamic>>()
+        .map(
+          (e) => GithubDirEntry(
+            name: e['name'] as String? ?? '',
+            path: e['path'] as String? ?? '',
+            isDirectory: e['type'] == 'dir',
+          ),
+        )
+        .toList();
   }
 
   /// Lists repos the authenticated user owns, collaborates on, or belongs

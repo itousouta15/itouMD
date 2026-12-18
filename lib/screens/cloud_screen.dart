@@ -6,6 +6,7 @@ import '../services/github_document_opener.dart';
 import '../services/markdown_source.dart';
 import '../services/recent_docs.dart';
 import '../theme.dart';
+import 'blog_posts_screen.dart';
 import 'github_account_screen.dart';
 import 'github_repo_picker_screen.dart';
 import 'hackmd_notes_screen.dart';
@@ -143,6 +144,13 @@ class _GithubCloudTabState extends State<_GithubCloudTab> {
     }
   }
 
+  Future<void> _openBlog() async {
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const BlogPostsScreen()));
+    widget.onRecentsChanged?.call();
+  }
+
   Future<void> _browseRepos() async {
     var token = await GithubAccount.getToken();
     if (!mounted) return;
@@ -206,6 +214,32 @@ class _GithubCloudTabState extends State<_GithubCloudTab> {
           ),
         ),
         const SizedBox(height: 24),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'itouSouta.me 部落格',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '瀏覽、編輯、新增文章，寫回後直接 commit 到網站 repo。',
+                  style: TextStyle(color: c.dim, fontSize: 12, height: 1.5),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: _busy ? null : _openBlog,
+                  icon: const Icon(Icons.edit_note_rounded),
+                  label: const Text('管理文章'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),

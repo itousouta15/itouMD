@@ -16,6 +16,8 @@ import 'package:highlight/languages/all.dart' show allLanguages;
 import 'package:html/dom.dart' as dom;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/blog_frontmatter.dart';
+import '../services/blog_site.dart';
 import '../services/github_account.dart';
 import '../services/collab_session.dart';
 import '../services/github_api.dart';
@@ -36,6 +38,7 @@ import 'conflict_screen.dart';
 import 'github_account_screen.dart';
 import 'hackmd_account_screen.dart';
 import 'viewer/ai_assistant_sheet.dart';
+import 'viewer/blog_info_sheet.dart';
 import 'viewer/editor_toolbar.dart';
 import 'viewer/markdown_list_formatter.dart';
 import 'viewer/network_image_sniffer.dart';
@@ -147,6 +150,16 @@ class _ViewerScreenState extends State<ViewerScreen>
     final ref = widget.sourceRef;
     if (widget.source != RecentDocSource.url || ref == null) return false;
     return GithubApi.parseUrl(ref) != null;
+  }
+
+  /// Whether this doc is an article of the itouSouta.me blog
+  /// (`content/blog/*.md`) — it gets frontmatter editing, image upload and
+  /// a pre-commit check that the site will still build.
+  bool get _isBlogPost {
+    final ref = widget.sourceRef;
+    if (!_isGithubDoc || ref == null) return false;
+    final target = GithubApi.parseUrl(ref);
+    return target != null && BlogSite.isPostRef(target);
   }
 
   /// Whether this doc was opened from a file on the device (vs. pasted or
@@ -473,6 +486,146 @@ class _ViewerScreenState extends State<ViewerScreen>
     _applyEditResult(insertLink(_editController.text, start, end));
   }
 
+  bool _uploadingImage = false;
+
+  /// Picks an image, commits it to the site repo's `public/assets/blog/`,
+  /// and inserts the Markdown that points at it.
+  Future<void> _toolbarImage() async {
+    if (_uploadingImage) return;
+    final ref = widget.sourceRef;
+    final target = ref == null ? null : GithubApi.parseUrl(ref);
+    if (target == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+
+    final token = await GithubAccount.getToken();
+    if (!mounted) return;
+    if (token == null || token.isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('還沒連結 GitHub 帳號')));
+      return;
+    }
+
+    final picked = await FilePicker.pickFiles(
+      type: FileType.image,
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+    final file = picked.files.single;
+    final bytes = file.bytes;
+    if (bytes == null) {
+      messenger.showSnackBar(const SnackBar(content: Text('讀不到這張圖片 (´;ω;`)')));
+      return;
+    }
+    const maxBytes = 10 * 1024 * 1024;
+    if (bytes.length > maxBytes) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('圖片超過 10 MB，請先壓縮再上傳 (´;ω;`)')),
+      );
+      return;
+    }
+
+    final name = BlogSite.imageFileName(file.name, DateTime.now());
+    final kb = (bytes.length / 1024).round();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('上傳圖片'),
+        content: Text(
+          '將 commit 到網站 repo：\n${BlogSite.imagesDir}/$name\n（$kb KB）',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('上傳'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _uploadingImage = true);
+    messenger.showSnackBar(
+      const SnackBar(content: Text('上傳圖片中…'), duration: Duration(seconds: 30)),
+    );
+    try {
+      await GithubApi.createBinaryFile(
+        token,
+        BlogSite.imageRef(name, branch: target.branch),
+        bytes,
+        message: '上傳圖片：$name',
+      );
+      if (!mounted) return;
+      final (start, end) = _safeSelection;
+      _applyEditResult(
+        insertImage(
+          _editController.text,
+          start,
+          end,
+          '${BlogSite.imageUrlPrefix}/$name',
+        ),
+      );
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('圖片已上傳並插入 (｡•ᴗ•｡)')));
+    } on GithubApiException catch (e) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('上傳失敗，再試一次看看 (´;ω;`)')));
+    } finally {
+      if (mounted) setState(() => _uploadingImage = false);
+    }
+  }
+
+  /// Opens the frontmatter form for a blog post and applies the result to
+  /// whichever of the editor / reader currently holds the text.
+  Future<void> _editBlogInfo() async {
+    final text = _editing ? _editController.text : _content;
+    final next = await showBlogInfoSheet(context, text: text);
+    if (next == null || next == text || !mounted) return;
+    if (_editing) {
+      _editController.text = next;
+    } else {
+      setState(() => _content = next);
+      _render(next);
+    }
+  }
+
+  /// Blocks a write-back that would break the site build. Returns whether
+  /// it is safe to continue; otherwise explains what to fix.
+  Future<bool> _blogPostIsCommittable(
+    BuildContext context,
+    String text,
+    String path,
+  ) async {
+    final errors = validateBlogPost(text: text, path: path);
+    if (errors.isEmpty) return true;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('文章格式有問題'),
+        content: Text(
+          '這樣寫回會讓網站建置失敗或文章消失：\n\n'
+          '${errors.map((e) => '• $e').join('\n')}\n\n'
+          '可用右上角「更多 → 文章資訊」修正。',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('返回修改'),
+          ),
+        ],
+      ),
+    );
+    return false;
+  }
+
   void _toolbarCodeBlock() {
     final (start, end) = _safeSelection;
     _applyEditResult(insertCodeBlock(_editController.text, start, end));
@@ -683,7 +836,14 @@ class _ViewerScreenState extends State<ViewerScreen>
   /// Asks for the commit message to attach to a GitHub write-back, prefilled
   /// with the app's default. Returns `null` if the user cancels.
   Future<String?> _askCommitMessage(BuildContext context) async {
-    final controller = TextEditingController(text: '編輯自 itouMD');
+    final blogPath = _isBlogPost
+        ? GithubApi.parseUrl(widget.sourceRef!)?.path
+        : null;
+    final controller = TextEditingController(
+      text: blogPath == null
+          ? '編輯自 itouMD'
+          : '編輯文章：${blogPath.split('/').last.replaceFirst(RegExp(r'\.md$', caseSensitive: false), '')}',
+    );
     final message = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -925,6 +1085,16 @@ class _ViewerScreenState extends State<ViewerScreen>
       return;
     }
 
+    if (_isBlogPost &&
+        !await _blogPostIsCommittable(
+          context,
+          _editing ? _editController.text : _content,
+          target.path,
+        )) {
+      return;
+    }
+    if (!context.mounted) return;
+
     final message = await _askCommitMessage(context);
     if (!context.mounted) return;
     if (message == null) return;
@@ -958,6 +1128,13 @@ class _ViewerScreenState extends State<ViewerScreen>
           case ConflictResolution.overwrite:
             break;
         }
+      }
+
+      // A merge can change the text, so check again before committing.
+      if (!context.mounted) return;
+      if (merged && _isBlogPost) {
+        if (!await _blogPostIsCommittable(context, text, target.path)) return;
+        if (!context.mounted) return;
       }
 
       await GithubApi.updateFile(
@@ -1274,6 +1451,8 @@ class _ViewerScreenState extends State<ViewerScreen>
                   ? '本機協作 · 手動快照同步'
                   : _isHackmdDoc
                   ? 'HackMD 筆記'
+                  : _isBlogPost
+                  ? '部落格文章 · GitHub'
                   : _isGithubDoc
                   ? 'GitHub 文件'
                   : _isLocalFile
@@ -1336,11 +1515,15 @@ class _ViewerScreenState extends State<ViewerScreen>
                   _copyRaw(context);
                 case 'ai':
                   _openAiAssistant();
+                case 'blogInfo':
+                  _editBlogInfo();
                 case 'openHackmd':
                   launchUrl(Uri.parse(widget.sourceRef!));
               }
             },
             itemBuilder: (_) => [
+              if (_isBlogPost)
+                const PopupMenuItem(value: 'blogInfo', child: Text('文章資訊')),
               const PopupMenuItem(value: 'saveAs', child: Text('另存新檔')),
               if (_editing)
                 const PopupMenuItem(value: 'ai', child: Text('AI 助理')),
@@ -1511,6 +1694,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                     onTaskList: () => _toolbarLinePrefix('- [ ] '),
                     onLink: _toolbarLink,
                     onAi: _openAiAssistant,
+                    onImage: _isBlogPost ? _toolbarImage : null,
                   ),
                 ],
               )

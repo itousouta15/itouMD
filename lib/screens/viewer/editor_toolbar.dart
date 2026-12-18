@@ -21,6 +21,9 @@ class EditorToolbar extends StatelessWidget {
   final VoidCallback onLink;
   final VoidCallback onAi;
 
+  /// Only offered for documents that can host uploaded images (blog posts).
+  final VoidCallback? onImage;
+
   const EditorToolbar({
     super.key,
     required this.c,
@@ -36,6 +39,7 @@ class EditorToolbar extends StatelessWidget {
     required this.onTaskList,
     required this.onLink,
     required this.onAi,
+    this.onImage,
   });
 
   Widget _btn(IconData icon, String tooltip, VoidCallback onTap) {
@@ -107,6 +111,8 @@ class EditorToolbar extends StatelessWidget {
               _btn(Icons.format_list_numbered, '編號清單', onNumberedList),
               _btn(Icons.check_box_outlined, '待辦清單', onTaskList),
               _btn(Icons.link, '連結', onLink),
+              if (onImage != null)
+                _btn(Icons.add_photo_alternate_outlined, '上傳圖片', onImage!),
               _aiBtn(context),
             ],
           ),
